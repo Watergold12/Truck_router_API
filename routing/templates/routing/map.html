@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Fuel Route Planner</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <style>
+    *{box-sizing:border-box}body{margin:0;font:15px system-ui,-apple-system,Segoe UI,sans-serif;color:#172033;background:#f4f6f8}
+    header{padding:20px 24px;background:#14243a;color:white}header h1{margin:0 0 4px;font-size:22px}header p{margin:0;color:#c8d3df}
+    main{max-width:1200px;margin:22px auto;padding:0 18px}.panel{background:white;border:1px solid #dce2e8;border-radius:12px;padding:18px;margin-bottom:16px;box-shadow:0 2px 8px #14243a0a}
+    form{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}label{display:block;font-size:13px;font-weight:650;margin-bottom:6px}input{width:100%;padding:11px 12px;border:1px solid #cbd5df;border-radius:8px;font:inherit}button{padding:11px 18px;border:0;border-radius:8px;background:#1769aa;color:white;font-weight:650;cursor:pointer}button:disabled{opacity:.6;cursor:wait}
+    #map{height:570px;border-radius:10px;border:1px solid #dce2e8}.summary{display:flex;gap:22px;flex-wrap:wrap;margin:14px 0}.metric{font-size:13px;color:#596779}.metric strong{display:block;font-size:22px;color:#172033}.stops{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}.stop{border:1px solid #e0e5eb;border-radius:9px;padding:12px}.stop strong{display:block}.muted{color:#637083;font-size:13px}#message{margin-top:10px;color:#a33}.legend{font-size:13px;color:#596779;margin-top:10px}
+    @media(max-width:700px){form{grid-template-columns:1fr}#map{height:460px}}
+  </style>
+</head>
+<body>
+<header><h1>Fuel-Optimized Route Planner</h1><p>Driving route with cost-effective fuel stops across the United States</p></header>
+<main>
+  <section class="panel">
+    <form id="route-form">
+      <div><label for="start">Start location</label><input id="start" required value="Los Angeles, CA" placeholder="Los Angeles, CA"></div>
+      <div><label for="finish">Finish location</label><input id="finish" required value="New York, NY" placeholder="New York, NY"></div>
+      <button id="submit" type="submit">Plan route</button>
+    </form>
+    <div id="message" role="status"></div>
+    <div class="summary" id="summary" hidden></div>
+    <div class="legend">Blue line: driving route · Green pins: recommended fuel stops · Fuel-stop pins are city-centroid approximations · Map tiles © OpenStreetMap contributors</div>
+  </section>
+  <section class="panel"><div id="map" aria-label="Route map"></div></section>
+  <section class="panel" id="stop-panel" hidden><h2 style="font-size:18px;margin:0 0 12px">Recommended fuel stops</h2><div class="stops" id="stops"></div></section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+  const map=L.map('map').setView([39.5,-98.35],4);
+  L.tileLayer(
+    "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {
+        maxZoom: 19,
+        attribution:
+            '&copy; <a href="https://www.openstreetmap.org/copyright">' +
+            'OpenStreetMap</a> contributors'
+    }
+).addTo(map);
+  let routeLayer=null, stopLayer=L.layerGroup().addTo(map);
+  const form=document.getElementById('route-form'), message=document.getElementById('message'), button=document.getElementById('submit');
+  const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value);
+  const safe=value=>String(value??'').replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[ch]));
+  form.addEventListener('submit',async event=>{
+    event.preventDefault(); message.textContent=''; button.disabled=true; button.textContent='Planning…';
+    try{
+      const response=await fetch('/api/route/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:document.getElementById('start').value,finish:document.getElementById('finish').value})});
+      const data=await response.json(); if(!response.ok) throw new Error(data.error||JSON.stringify(data.details||data));
+      if(routeLayer) map.removeLayer(routeLayer); stopLayer.clearLayers();
+      routeLayer=L.geoJSON(data.route.geometry,{style:{color:'#1769aa',weight:5,opacity:.85}}).addTo(map);
+      data.fuel_stops.forEach((stop,index)=>{
+        const marker=L.circleMarker([stop.location.latitude,stop.location.longitude],{radius:8,color:'#16794b',fillColor:'#28a36a',fillOpacity:1,weight:2}).addTo(stopLayer);
+        marker.bindPopup(`<strong>${index+1}. ${safe(stop.name)}</strong><br>${safe(stop.city)}, ${safe(stop.state)}<br>${money(stop.price_per_gallon)}/gal<br>${stop.miles_from_start.toFixed(1)} route miles from start`);
+      });
+      map.fitBounds(routeLayer.getBounds(),{padding:[25,25]});
+      document.getElementById('summary').hidden=false;
+      document.getElementById('summary').innerHTML=`<div class="metric"><strong>${data.route.distance_miles.toLocaleString()} mi</strong>Route distance</div><div class="metric"><strong>${data.fuel_stops.length}</strong>Fuel stops</div><div class="metric"><strong>${data.total_gallons.toFixed(1)} gal</strong>Estimated fuel consumed</div><div class="metric"><strong>${money(data.total_fuel_cost)}</strong>Estimated fuel cost</div>`;
+      const stopPanel=document.getElementById('stop-panel'); stopPanel.hidden=false;
+      document.getElementById('stops').innerHTML=data.fuel_stops.length?data.fuel_stops.map((s,i)=>`<article class="stop"><strong>${i+1}. ${safe(s.name)}</strong><div>${safe(s.city)}, ${safe(s.state)}</div><div class="muted">${s.miles_from_start.toFixed(1)} miles from start · ${s.off_route_miles.toFixed(1)} mi off route</div><div><b>${money(s.price_per_gallon)}/gal</b> · ${s.gallons.toFixed(1)} gal to next leg</div><div><b>${money(s.cost)}</b> estimated purchase</div></article>`).join(''):'<p>No refueling stop is needed for this route under the 500-mile range assumption.</p>';
+    }catch(error){message.textContent=error.message;}
+    finally{button.disabled=false;button.textContent='Plan route';}
+  });
+  form.dispatchEvent(new Event('submit'));
+</script>
+</body></html>
